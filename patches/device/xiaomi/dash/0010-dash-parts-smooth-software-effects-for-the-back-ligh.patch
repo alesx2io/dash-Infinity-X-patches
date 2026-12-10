@@ -1,0 +1,939 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: alesx2io <96351978+alesx2io@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 17:25:58 +0100
+Subject: [PATCH] dash: parts: smooth software effects for the back light
+
+Every notification powered the AW21024 off and on again and restarted the
+driver's breathing pattern, so two notifications in a row showed up as
+two flickers.
+
+Compute the pulsing effects in software instead, at about 60 Hz, with the
+two halves of the ring animated separately:
+- five effects: breathe, heartbeat, wave, alternate and ripple, chosen
+  separately for notifications, dynamic notifications, calls and charging
+- a notification that arrives during a pulse extends it without a restart
+- the last cycle completes and fades out instead of being cut
+- the strip starts from the lowest current, without a flash
+- the wakelock is extended by each notification, it expired after the
+  first one before
+
+Settings: pick the effect per section, with a button to try color and
+effect and a preview when either changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ parts/res/values/arrays.xml                   |  17 ++
+ parts/res/values/strings.xml                  |   8 +
+ parts/res/xml/light_settings.xml              |  52 ++++
+ .../com/xiaomi/settings/light/LedEffect.kt    |  64 ++++
+ .../com/xiaomi/settings/light/LedManager.kt   | 274 +++++++++++++-----
+ .../light/LightNotificationService.kt         |   2 +-
+ .../com/xiaomi/settings/light/LightService.kt | 125 ++++++--
+ .../settings/light/LightSettingsFragment.kt   |  39 ++-
+ 8 files changed, 482 insertions(+), 99 deletions(-)
+ create mode 100644 parts/src/com/xiaomi/settings/light/LedEffect.kt
+
+diff --git a/parts/res/values/arrays.xml b/parts/res/values/arrays.xml
+index 63b6cc1..40616e3 100644
+--- a/parts/res/values/arrays.xml
++++ b/parts/res/values/arrays.xml
+@@ -10,4 +10,21 @@
+         <item>level</item>
+         <item>custom</item>
+     </string-array>
++
++    <!-- Pulsing effects, see LedEffect -->
++    <string-array name="light_effect_entries">
++        <item>@string/light_effect_breathe</item>
++        <item>@string/light_effect_heartbeat</item>
++        <item>@string/light_effect_wave</item>
++        <item>@string/light_effect_alternate</item>
++        <item>@string/light_effect_ripple</item>
++    </string-array>
++
++    <string-array name="light_effect_values" translatable="false">
++        <item>breathe</item>
++        <item>heartbeat</item>
++        <item>wave</item>
++        <item>alternate</item>
++        <item>ripple</item>
++    </string-array>
+ </resources>
+diff --git a/parts/res/values/strings.xml b/parts/res/values/strings.xml
+index 4abfc93..9fcb367 100644
+--- a/parts/res/values/strings.xml
++++ b/parts/res/values/strings.xml
+@@ -49,6 +49,14 @@
+     <string name="light_charging_title">Charging state</string>
+     <string name="light_charging_summary">Pulse light while charging</string>
+     <string name="light_charging_mode_title">Charging effect mode</string>
++    <string name="light_preview_title">Try it</string>
++    <string name="light_preview_summary">Show this color and effect on the ring</string>
++    <string name="light_effect_title">Effect</string>
++    <string name="light_effect_breathe">Breathe</string>
++    <string name="light_effect_heartbeat">Heartbeat</string>
++    <string name="light_effect_wave">Wave</string>
++    <string name="light_effect_alternate">Alternate</string>
++    <string name="light_effect_ripple">Ripple</string>
+     <string name="light_tile_on">Effects on</string>
+     <string name="light_tile_off">Effects off</string>
+ </resources>
+diff --git a/parts/res/xml/light_settings.xml b/parts/res/xml/light_settings.xml
+index 07cbc08..3a5504d 100644
+--- a/parts/res/xml/light_settings.xml
++++ b/parts/res/xml/light_settings.xml
+@@ -69,11 +69,24 @@
+             android:summary="%s"
+             android:dependency="light_charging_enable"
+             android:defaultValue="level" />
++        <ListPreference
++            android:key="light_charging_effect"
++            android:title="@string/light_effect_title"
++            android:entries="@array/light_effect_entries"
++            android:entryValues="@array/light_effect_values"
++            android:summary="%s"
++            android:dependency="light_charging_enable"
++            android:defaultValue="breathe" />
+         <com.xiaomi.settings.light.LedColorPreference
+             android:key="light_charging_color"
+             android:title="@string/led_color_title"
+             android:dependency="light_charging_enable"
+             android:defaultValue="00ff00" />
++        <Preference
++            android:key="light_charging_preview"
++            android:title="@string/light_preview_title"
++            android:summary="@string/light_preview_summary"
++            android:dependency="light_charging_enable" />
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+@@ -85,11 +98,24 @@
+             android:title="@string/light_incoming_call_title"
+             android:summary="@string/light_incoming_call_summary"
+             android:defaultValue="false" />
++        <ListPreference
++            android:key="light_incoming_call_effect"
++            android:title="@string/light_effect_title"
++            android:entries="@array/light_effect_entries"
++            android:entryValues="@array/light_effect_values"
++            android:summary="%s"
++            android:dependency="light_incoming_call_enable"
++            android:defaultValue="breathe" />
+         <com.xiaomi.settings.light.LedColorPreference
+             android:key="light_incoming_call_color"
+             android:title="@string/led_color_title"
+             android:dependency="light_incoming_call_enable"
+             android:defaultValue="ff0000" />
++        <Preference
++            android:key="light_incoming_call_preview"
++            android:title="@string/light_preview_title"
++            android:summary="@string/light_preview_summary"
++            android:dependency="light_incoming_call_enable" />
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+@@ -121,11 +147,24 @@
+             android:title="@string/light_notifications_title"
+             android:summary="@string/light_notifications_summary"
+             android:defaultValue="false" />
++        <ListPreference
++            android:key="light_notifications_effect"
++            android:title="@string/light_effect_title"
++            android:entries="@array/light_effect_entries"
++            android:entryValues="@array/light_effect_values"
++            android:summary="%s"
++            android:dependency="light_notifications_enable"
++            android:defaultValue="breathe" />
+         <com.xiaomi.settings.light.LedColorPreference
+             android:key="light_notifications_color"
+             android:title="@string/led_color_title"
+             android:dependency="light_notifications_enable"
+             android:defaultValue="ff0000" />
++        <Preference
++            android:key="light_notifications_preview"
++            android:title="@string/light_preview_title"
++            android:summary="@string/light_preview_summary"
++            android:dependency="light_notifications_enable" />
+         <Preference
+             android:key="light_notifications_apps"
+             android:title="@string/light_notifications_apps_title"
+@@ -141,6 +180,19 @@
+             android:title="@string/light_dynamic_notifications_title"
+             android:summary="@string/light_dynamic_notifications_summary"
+             android:defaultValue="false" />
++        <ListPreference
++            android:key="light_dynamic_notifications_effect"
++            android:title="@string/light_effect_title"
++            android:entries="@array/light_effect_entries"
++            android:entryValues="@array/light_effect_values"
++            android:summary="%s"
++            android:dependency="light_dynamic_notifications_enable"
++            android:defaultValue="wave" />
++        <Preference
++            android:key="light_dynamic_notifications_preview"
++            android:title="@string/light_preview_title"
++            android:summary="@string/light_preview_summary"
++            android:dependency="light_dynamic_notifications_enable" />
+         <Preference
+             android:key="light_dynamic_notifications_apps"
+             android:title="@string/light_dynamic_notifications_apps_title"
+diff --git a/parts/src/com/xiaomi/settings/light/LedEffect.kt b/parts/src/com/xiaomi/settings/light/LedEffect.kt
+new file mode 100644
+index 0000000..7515dba
+--- /dev/null
++++ b/parts/src/com/xiaomi/settings/light/LedEffect.kt
+@@ -0,0 +1,64 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.xiaomi.settings.light
++
++import kotlin.math.PI
++import kotlin.math.cos
++import kotlin.math.exp
++
++/**
++ * Software light effects for the two halves of the ring.
++ *
++ * [top] and [bottom] map the position in the cycle (0..1) to a perceived
++ * intensity (0..1). They must be continuous over the cycle boundary, so
++ * that repeating an effect never shows a step.
++ */
++enum class LedEffect(
++    val value: String,
++    val periodMs: Long,
++    val top: (Float) -> Float,
++    val bottom: (Float) -> Float,
++) {
++    /** Both halves breathe together. */
++    BREATHE("breathe", 2600L, ::breath, ::breath),
++
++    /** Two close beats, then a pause. */
++    HEARTBEAT("heartbeat", 1500L, ::heartbeat, ::heartbeat),
++
++    /** The light travels from one half to the other. */
++    WAVE("wave", 2200L, ::breath, { breath(it - 0.25f) }),
++
++    /** The halves cross-fade into each other. */
++    ALTERNATE("alternate", 1800L, ::breath, { breath(it - 0.5f) }),
++
++    /** Quick flash of light that slowly fades away, the bottom follows. */
++    RIPPLE("ripple", 2000L, ::ripple, { ripple(it - 0.12f) });
++
++    companion object {
++        fun of(value: String?): LedEffect = entries.firstOrNull { it.value == value } ?: BREATHE
++    }
++}
++
++private fun wrap(p: Float): Float = ((p % 1f) + 1f) % 1f
++
++private fun breath(p: Float): Float = 0.5f - 0.5f * cos(2f * PI.toFloat() * p)
++
++private fun bump(p: Float, center: Float, width: Float): Float {
++    val d = (p - center) / width
++    return exp(-d * d)
++}
++
++private fun heartbeat(p: Float): Float =
++    (bump(p, 0.18f, 0.07f) + 0.7f * bump(p, 0.42f, 0.09f)).coerceAtMost(1f)
++
++private fun ripple(p: Float): Float {
++    val x = wrap(p)
++    if (x < RIPPLE_RISE) return 0.5f - 0.5f * cos(PI.toFloat() * x / RIPPLE_RISE)
++    val fall = (x - RIPPLE_RISE) / (1f - RIPPLE_RISE)
++    return (1f - fall) * exp(-1.5f * fall)
++}
++
++private const val RIPPLE_RISE = 0.15f
+diff --git a/parts/src/com/xiaomi/settings/light/LedManager.kt b/parts/src/com/xiaomi/settings/light/LedManager.kt
+index a227c0c..ac1b204 100644
+--- a/parts/src/com/xiaomi/settings/light/LedManager.kt
++++ b/parts/src/com/xiaomi/settings/light/LedManager.kt
+@@ -11,12 +11,15 @@ import android.os.HandlerThread
+ import android.util.Log
+ import com.xiaomi.settings.utils.FileUtils
+ import java.io.FileOutputStream
++import kotlin.math.exp
++import kotlin.math.pow
+ 
+ /**
+  * Driver for the AW21024 RGB LED (back light effects).
+  *
+  * Nodes: hwen / run / repeat / period / brightness / rgbcolor / gradient.
+- * runMode 1 = always-on, 2 = blink/breathe.
++ * runMode 1 = always-on. The pulsing effects are computed in software, see
++ * setEffect.
+  *
+  * Gradient ("rainbow") is a software hue sweep, not the driver mode:
+  * the driver's built-in gradient neither cycles the full wheel nor
+@@ -51,11 +54,17 @@ object LedManager {
+      * squeezes the whole animation into the bottom third of the response
+      * curve, where perceptual steps are largest - so beats read as a harsh
+      * on/off snap instead of a breath. Only setVisualizerBrightness uses
+-     * this; static/blink/breathe effects keep [BASE_BRIGHTNESS] so their
++     * this; static colors keep [BASE_BRIGHTNESS] so their
+      * brightness and power draw are unchanged.
+      */
+     private const val VISUALIZER_MAX_BRIGHTNESS = 255
+ 
++    /**
++     * Peak of the software effects. They are at the peak only for a moment,
++     * so it can be higher than [BASE_BRIGHTNESS] without drawing more power.
++     */
++    private const val EFFECT_MAX_BRIGHTNESS = 160
++
+     /**
+      * White-point trim: full 0xFFFFFF renders pinkish on this strip
+      * (hot red channel), so white is pulled toward cyan. First
+@@ -71,6 +80,9 @@ object LedManager {
+     @Volatile
+     var gradientSpeed: Int = 50
+ 
++    private fun effectBrightness(): Int =
++        (EFFECT_MAX_BRIGHTNESS * brightnessScale).toInt().coerceIn(1, EFFECT_MAX_BRIGHTNESS)
++
+     private fun scaledBrightness(): Int = (BASE_BRIGHTNESS * brightnessScale).toInt().coerceIn(1, BASE_BRIGHTNESS)
+ 
+     /**
+@@ -93,15 +105,10 @@ object LedManager {
+     private var lastRunMode = -1
+     private var lastColorHex = ""
+     private var lastGradientSpeed = -1
+-    private var lastRiseMs = -1
+-    private var lastOnMs = -1
+-    private var lastFallMs = -1
+-    private var lastOffMs = -1
+-    private var lastRepeat = false
+     private var lastOffTimeMs = 0L
+ 
+     /**
+-     * Brightness scale folded into the static/blink dedupe keys: the
++     * Brightness scale folded into the static dedupe key: the
+      * node write happens inside those paths, so a brightness-slider
+      * change with an otherwise identical effect must not early-return
+      * or the new scale would never reach the hardware.
+@@ -136,16 +143,191 @@ object LedManager {
+ 
+     private val dynamicColors = arrayOf("ff0000", "ff7f00", "ffff00", "00ff00", "00ffff", "0000ff", "800080", "ff00ff")
+ 
++    /** Two different random colors, for the top and the bottom half. */
++    fun randomColorPair(): Pair<String, String> {
++        val (top, bottom) = dynamicColors.toList().shuffled()
++        return top to bottom
++    }
++
++    // Software effects (see LedEffect). The driver's own breathing pattern
++    // restarts from scratch at every change and cannot move the halves
++    // separately, so every frame is computed here and written through
++    // rgbcolor: scaling the color gives 8 bits per channel, more than the
++    // few global current steps below the peak brightness.
++    private const val EFFECT_TICK_MS = 16L
++    private const val EFFECT_GAMMA = 2.2f
++
++    /** Low-pass on the output: hides every jump (new effect, color or end). */
++    private const val EFFECT_SMOOTH_MS = 50f
++
++    private var effect: LedEffect? = null
++    private var effectOwner = ""
++    private var effectTop = ""
++    private var effectBottom = ""
++    private var effectPhase = 0f
++    private var effectHue = 0f
++    private var effectTickMs = EFFECT_TICK_MS
++    private var effectLastMs = 0L
++    private var effectLastScale = -1f
++    private var effectFinishing = false
++    private var effectFading = false
++    private var effectDone: (() -> Unit)? = null
++    private val effectOut = FloatArray(6)
++    private val effectTarget = FloatArray(6)
++    private val effectWritten = intArrayOf(-1, -1)
++
++    private val effectTick =
++        object : Runnable {
++            override fun run() {
++                val done = synchronized(LedManager) { if (effectFrame(this)) effectDone else null }
++                // Outside the lock: the callback ends up in the service.
++                done?.invoke()
++            }
++        }
++
++    /** One frame. Returns true once a finishing effect has faded out. */
++    private fun effectFrame(tick: Runnable): Boolean {
++        val fx = effect ?: return false
++        val now = android.os.SystemClock.uptimeMillis()
++        val delta =
++            if (effectLastMs == 0L) effectTickMs
++            else (now - effectLastMs).coerceIn(1L, effectTickMs * 4)
++        effectLastMs = now
++
++        effectPhase += delta.toFloat() / fx.periodMs
++        if (effectPhase >= 1f) {
++            effectPhase %= 1f
++            if (effectFinishing) effectFading = true
++        }
++        effectHue = (effectHue + 360f * delta / sweepCycleMs()) % 360f
++
++        if (effectFading) {
++            effectTarget.fill(0f)
++        } else {
++            effectColor(effectTop, fx.top(effectPhase), 0)
++            effectColor(effectBottom, fx.bottom(effectPhase), 3)
++        }
++        val k = 1f - exp(-delta / EFFECT_SMOOTH_MS)
++        for (i in effectOut.indices) effectOut[i] += (effectTarget[i] - effectOut[i]) * k
++
++        if (effectLastScale != brightnessScale) {
++            effectLastScale = brightnessScale
++            writeFast(BRIGHTNESS_NODE, effectBrightness().toString())
++        }
++        writeZone(0, "0x03")
++        writeZone(1, "0x04")
++
++        if (effectFading && effectOut.all { it < 0.5f }) {
++            effect = null
++            return true
++        }
++        // A frame that was waiting for the lock while the effect was replaced
++        // must not start a second chain.
++        sweepHandler.removeCallbacks(tick)
++        // From the start of this frame: the I2C writes take several ms.
++        sweepHandler.postAtTime(tick, now + effectTickMs)
++        return false
++    }
++
++    private fun effectColor(hex: String, level: Float, offset: Int) {
++        val color =
++            if (hex == LedColorPreference.VALUE_GRADIENT) {
++                Color.HSVToColor(floatArrayOf(effectHue, 1f, 1f))
++            } else {
++                normalize(hex).toInt(16)
++            }
++        val gain = level.coerceIn(0f, 1f).pow(EFFECT_GAMMA)
++        effectTarget[offset] = (color shr 16 and 0xff) * gain
++        effectTarget[offset + 1] = (color shr 8 and 0xff) * gain
++        effectTarget[offset + 2] = (color and 0xff) * gain
++    }
++
++    private fun writeZone(zone: Int, index: String) {
++        var rgb = 0
++        for (i in 0..2) rgb = (rgb shl 8) or (effectOut[zone * 3 + i] + 0.5f).toInt().coerceIn(0, 255)
++        if (rgb == effectWritten[zone]) return
++        effectWritten[zone] = rgb
++        writeFast(RGBCOLOR_NODE, "$index 0x${Integer.toHexString(rgb).padStart(6, '0')}")
++    }
++
++    /**
++     * Run [fx] until another effect replaces it or [finishEffect] ends it.
++     *
++     * Asking again for what is already running keeps it going without a
++     * restart, and a new color fades in, so notifications that arrive close
++     * together are shown as one continuous light.
++     */
+     @Synchronized
+-    private fun setDeviceColor(colorHex: String) {
+-        writeRgbPair(colorHex)
+-        FileUtils.writeLine(BRIGHTNESS_NODE, scaledBrightness().toString())
++    fun setEffect(owner: String, fx: LedEffect, top: String, bottom: String = top, tickMs: Long = EFFECT_TICK_MS) {
++        val running = effect != null
++        val same = running && effect == fx && effectOwner == owner
++        // A state refresh during the fade-out must not revive the effect,
++        // only resumeEffect does.
++        if (!running || effectOwner != owner) clearFinish()
++        effectOwner = owner
++        effectTop = top
++        effectBottom = bottom
++        effectTickMs = tickMs
++        if (same) return
++
++        Log.i(TAG, "setEffect: $owner ${fx.value}")
++        effect = fx
++        effectPhase = 0f
++        if (running) return
++
++        cancelSweep(keepEffect = true)
++        effectOut.fill(0f)
++        effectWritten.fill(-1)
++        effectLastMs = 0L
++        if (!isActive || lastRunMode != 1) {
++            // run=1 lights the strip with the driver's last color and
++            // current: lower the current first, or it starts with a flash.
++            if (isActive) turnOffHardware()
++            val elapsed = System.currentTimeMillis() - lastOffTimeMs
++            if (elapsed in 0 until 15) Thread.sleep(15 - elapsed)
++            FileUtils.writeLine(HWEN_NODE, "1")
++            writeFast(BRIGHTNESS_NODE, "1")
++            Thread.sleep(5) // the driver applies brightness from a work item
++            FileUtils.writeLine(RUN_NODE, "1")
++            isActive = true
++            lastRunMode = 1
++        }
++        FileUtils.writeLine(GRADIENT_NODE, "0")
++        writeZone(0, "0x03")
++        writeZone(1, "0x04")
++        effectLastScale = -1f
++        lastColorHex = "effect"
++        sweepHandler.removeCallbacks(effectTick)
++        sweepHandler.post(effectTick)
++    }
++
++    private fun clearFinish() {
++        effectFinishing = false
++        effectFading = false
++        effectDone = null
+     }
+ 
++    /** Keep the effect of [owner] going if it was about to end. */
+     @Synchronized
+-    private fun setDeviceDualColor(topColorHex: String, bottomColorHex: String) {
+-        FileUtils.writeLine(RGBCOLOR_NODE, "0x04 0x${normalize(bottomColorHex)}")
+-        FileUtils.writeLine(RGBCOLOR_NODE, "0x03 0x${normalize(topColorHex)}")
++    fun resumeEffect(owner: String) {
++        if (effectOwner == owner) clearFinish()
++    }
++
++    /**
++     * Let the effect of [owner] complete its cycle and fade out, then call
++     * [done] on the LED thread. Returns false if it is not running.
++     */
++    @Synchronized
++    fun finishEffect(owner: String, done: () -> Unit): Boolean {
++        if (effect == null || effectOwner != owner) return false
++        effectFinishing = true
++        effectDone = done
++        return true
++    }
++
++    @Synchronized
++    private fun setDeviceColor(colorHex: String) {
++        writeRgbPair(colorHex)
+         FileUtils.writeLine(BRIGHTNESS_NODE, scaledBrightness().toString())
+     }
+ 
+@@ -205,10 +387,15 @@ object LedManager {
+     private const val SWEEP_TICK_MS = 16L
+ 
+     @Synchronized
+-    private fun cancelSweep() {
++    private fun cancelSweep(keepEffect: Boolean = false) {
+         sweepActive = false
+         visualizerSteady = false
+         sweepHandler.removeCallbacks(sweepTick)
++        if (!keepEffect) {
++            effect = null
++            effectDone = null
++            sweepHandler.removeCallbacks(effectTick)
++        }
+     }
+ 
+     @Synchronized
+@@ -216,6 +403,10 @@ object LedManager {
+         if (!isActive) return
+         Log.i(TAG, "turnOff: Turning OFF LEDs")
+         cancelSweep()
++        turnOffHardware()
++    }
++
++    private fun turnOffHardware() {
+         FileUtils.writeLine(RUN_NODE, "0")
+         FileUtils.writeLine(GRADIENT_NODE, "0")
+         FileUtils.writeLine(REPEAT_NODE, "0")
+@@ -283,61 +474,12 @@ object LedManager {
+         lastScale = brightnessScale
+     }
+ 
+-    @Synchronized
+-    fun setBlink(colorHex: String, riseMs: Int, onMs: Int, fallMs: Int, offMs: Int, repeat: Boolean) {
+-        if (isActive && lastRunMode == 2 && lastColorHex == colorHex &&
+-            lastRiseMs == riseMs && lastOnMs == onMs && lastFallMs == fallMs &&
+-            lastOffMs == offMs && lastRepeat == repeat && lastScale == brightnessScale) {
+-            return
+-        }
+-        Log.i(TAG, "setBlink: color=$colorHex, repeat=$repeat")
+-        cancelSweep()
+-        powerOnIfNeeded(2) // 2 = blink/breathe
+-        FileUtils.writeLine(REPEAT_NODE, if (repeat) "1" else "0")
+-        FileUtils.writeLine(PERIOD_NODE, "$riseMs $onMs $fallMs $offMs")
+-        setDeviceColor(colorHex)
+-
+-        lastColorHex = colorHex
+-        lastRiseMs = riseMs
+-        lastOnMs = onMs
+-        lastFallMs = fallMs
+-        lastOffMs = offMs
+-        lastRepeat = repeat
+-        lastScale = brightnessScale
+-    }
+-
+-    @Synchronized
+-    fun setDynamicBlink(riseMs: Int, onMs: Int, fallMs: Int, offMs: Int, repeat: Boolean) {
+-        Log.i(TAG, "setDynamicBlink")
+-        cancelSweep()
+-        powerOnIfNeeded(2) // 2 = blink/breathe
+-        FileUtils.writeLine(REPEAT_NODE, if (repeat) "1" else "0")
+-        FileUtils.writeLine(PERIOD_NODE, "$riseMs $onMs $fallMs $offMs")
+-
+-        val topColor = dynamicColors.random()
+-        var bottomColor = dynamicColors.random()
+-        while (bottomColor == topColor) {
+-            bottomColor = dynamicColors.random()
+-        }
+-        setDeviceDualColor(topColor, bottomColor)
+-
+-        // "dynamic" is never a real hex value, so the equality checks in
+-        // setBlink/setStaticColor never accidentally short-circuit this mode,
+-        // and a fresh random pair is written on every call.
+-        lastColorHex = "dynamic"
+-        lastRiseMs = riseMs
+-        lastOnMs = onMs
+-        lastFallMs = fallMs
+-        lastOffMs = offMs
+-        lastRepeat = repeat
+-    }
+-
+     /**
+      * Re-publish brightness after [brightnessScale] changed, without
+      * disturbing the running effect.
+      *
+      * Deliberately writes only the brightness node. Going through
+-     * setStaticColor/setBlink to apply a scale change would also rewrite
++     * setStaticColor to apply a scale change would also rewrite
+      * rgbcolor/repeat/period, and a seekbar drag fires that ~60x/second -
+      * which the strip reads as the pattern restarting over and over.
+      */
+@@ -348,6 +490,8 @@ object LedManager {
+         // The visualizer publishes its own 0..255 level on every FFT tick and
+         // already multiplies in the scale, so leave it alone.
+         if (visualizerSteady) return
++        // The next effect frame publishes it.
++        if (effect != null) return
+         if (sweepActive) {
+             // Let the next sweep tick publish it, so the write lands on the
+             // sweep thread rather than racing it.
+diff --git a/parts/src/com/xiaomi/settings/light/LightNotificationService.kt b/parts/src/com/xiaomi/settings/light/LightNotificationService.kt
+index 5af2892..be11a4f 100644
+--- a/parts/src/com/xiaomi/settings/light/LightNotificationService.kt
++++ b/parts/src/com/xiaomi/settings/light/LightNotificationService.kt
+@@ -42,7 +42,7 @@ class LightNotificationService : NotificationListenerService() {
+ 
+     private fun pulse(dynamic: Boolean) {
+         val intent = Intent(this, LightService::class.java)
+-        intent.action = "ACTION_PULSE_NOTIFICATION"
++        intent.action = LightService.ACTION_PULSE
+         if (dynamic) intent.putExtra("dynamic", true)
+         startService(intent)
+     }
+diff --git a/parts/src/com/xiaomi/settings/light/LightService.kt b/parts/src/com/xiaomi/settings/light/LightService.kt
+index 80fb4e9..e251ac8 100644
+--- a/parts/src/com/xiaomi/settings/light/LightService.kt
++++ b/parts/src/com/xiaomi/settings/light/LightService.kt
+@@ -37,6 +37,7 @@ import androidx.preference.PreferenceManager
+ import com.xiaomi.settings.touch.GameState
+ import java.util.Arrays
+ import java.util.concurrent.Executor
++import java.util.concurrent.atomic.AtomicInteger
+ import kotlin.math.abs
+ import kotlin.math.exp
+ import kotlin.math.max
+@@ -106,6 +107,17 @@ class LightService : Service() {
+         private const val MUSIC_STOP_GRACE_MS = 4000L
+         // If the global Visualizer goes silent without releasing, restart it.
+         private const val VIZ_STALE_MS = 2500L
++
++        const val ACTION_PULSE = "ACTION_PULSE_NOTIFICATION"
++        /** Preview of an effect from the settings: prefix of its preference keys. */
++        const val EXTRA_PREVIEW = "preview"
++        private const val OWNER_PULSE = "pulse"
++        private const val PULSE_WINDOW_MS = 5000L
++        /** More than the longest cycle plus its fade out. */
++        private const val PULSE_FADE_MAX_MS = 3500L
++        private const val PULSE_WAKELOCK_MS = PULSE_WINDOW_MS + PULSE_FADE_MAX_MS + 500L
++        /** Charging can last hours: a lower frame rate is enough. */
++        private const val CHARGING_TICK_MS = 40L
+         private const val PULSE_RESTART_DELAY_MS = 1500L
+         private const val PULSE_RESTART_SLOW_DELAY_MS = 15000L
+         private const val PULSE_RESTART_MAX_ATTEMPTS = 6
+@@ -163,11 +175,30 @@ class LightService : Service() {
+ 
+     private val mainHandler = Handler(Looper.getMainLooper())
+     private val mainExecutor = Executor { mainHandler.post(it) }
++    /** Tells the end of an old fade-out from a new pulse. */
++    private val pulseGeneration = AtomicInteger()
++    @Volatile private var previewPrefix: String? = null
++    @Volatile private var dynamicColors = LedManager.randomColorPair()
++
+     private val notificationTimeoutRunnable = Runnable {
+         Log.i(TAG, "Notification pulse timeout reached")
++        // Let the running cycle end and fade out instead of cutting it.
++        val generation = pulseGeneration.get()
++        val fading = LedManager.finishEffect(OWNER_PULSE) {
++            mainHandler.post { if (generation == pulseGeneration.get()) endPulse() }
++        }
++        // A call can take the strip during the fade-out, then it never reports.
++        if (fading) mainHandler.postDelayed(pulseEndFallback, PULSE_FADE_MAX_MS) else endPulse()
++    }
++
++    private val pulseEndFallback = Runnable { endPulse() }
++
++    private fun endPulse() {
++        mainHandler.removeCallbacks(pulseEndFallback)
+         isNotificationPulsing = false
+         isDynamicNotification = false
+         notificationDeferred = false
++        previewPrefix = null
+         postUpdateLedState()
+         if (wakeLock?.isHeld == true) {
+             wakeLock?.release()
+@@ -327,12 +358,15 @@ class LightService : Service() {
+      * notification can start its window the moment the strip frees up.
+      */
+     private fun startPulseWindow() {
+-        if (wakeLock?.isHeld == false) {
+-            wakeLock?.acquire(6000)
+-        }
++        // Not reference counted: this also extends a wakelock already held,
++        // the frames are computed on the CPU until the pulse ends.
++        wakeLock?.acquire(PULSE_WAKELOCK_MS)
+         isNotificationPulsing = true
++        pulseGeneration.incrementAndGet()
++        LedManager.resumeEffect(OWNER_PULSE)
++        mainHandler.removeCallbacks(pulseEndFallback)
+         mainHandler.removeCallbacks(notificationTimeoutRunnable)
+-        mainHandler.postDelayed(notificationTimeoutRunnable, 5000)
++        mainHandler.postDelayed(notificationTimeoutRunnable, PULSE_WINDOW_MS)
+     }
+ 
+     private var visualizerHandlerThread: HandlerThread? = null
+@@ -352,6 +386,7 @@ class LightService : Service() {
+             "light_charging_enable",
+             "light_incoming_call_enable",
+             "light_incoming_call_color",
++            "light_incoming_call_effect",
+             "light_camera_enable",
+             "light_camera_color",
+             "light_standalone_enable",
+@@ -364,6 +399,9 @@ class LightService : Service() {
+             "light_game_mode_apps",
+             "light_charging_color",
+             "light_charging_mode",
++            "light_charging_effect",
++            "light_notifications_effect",
++            "light_dynamic_notifications_effect",
+             "light_dynamic_notifications_enable" -> {
+                 Log.i(TAG, "Preference changed: $key")
+                 if (key == "light_music_enable" || key == "light_music_apps") {
+@@ -684,6 +722,7 @@ class LightService : Service() {
+         mediaSessionManager = getSystemService(MediaSessionManager::class.java)
+         wakeLock = getSystemService(PowerManager::class.java)
+             ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LightService:NotificationPulse")
++            ?.apply { setReferenceCounted(false) }
+ 
+         telephonyRegistered = tryRegisterTelephony(verbose = true)
+         cameraRegistered = tryRegisterCamera(verbose = true)
+@@ -721,9 +760,11 @@ class LightService : Service() {
+     }
+ 
+     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+-        if (intent?.action == "ACTION_PULSE_NOTIFICATION") {
++        if (intent?.action == ACTION_PULSE) {
+             Log.i(TAG, "Received ACTION_PULSE_NOTIFICATION")
+             isDynamicNotification = intent.getBooleanExtra("dynamic", false)
++            previewPrefix = intent.getStringExtra(EXTRA_PREVIEW)
++            if (isDynamicNotification) dynamicColors = LedManager.randomColorPair()
+             // Rhythmic mode outranks notifications. Hold this one until the
+             // strip is free instead of interrupting the beat; updateLedState
+             // releases it as soon as playback stops.
+@@ -1252,6 +1293,24 @@ class LightService : Service() {
+         else solid(color)
+     }
+ 
++    private fun effectFor(prefix: String, default: LedEffect = LedEffect.BREATHE): LedEffect =
++        LedEffect.of(sharedPreferences.getString("${prefix}_effect", default.value))
++
++    private fun chargingColor(): String {
++        val mode = sharedPreferences.getString("light_charging_mode", "level") ?: "level"
++        if (mode == "custom") {
++            return sharedPreferences.getString("light_charging_color", "00ff00") ?: "00ff00"
++        }
++        // Battery bands: 1-25 red, 26-50 orange, 51-75 yellow, 76-100 green.
++        return when {
++            batteryPct < 0 -> "00ff00"
++            batteryPct <= 25 -> "ff0000"
++            batteryPct <= 50 -> "ff7f00"
++            batteryPct <= 75 -> "ffff00"
++            else -> "00ff00"
++        }
++    }
++
+     private fun updateLedState() {
+         val masterEnabled = sharedPreferences.getBoolean("light_enable", false)
+         if (!masterEnabled) {
+@@ -1275,10 +1334,9 @@ class LightService : Service() {
+             val callEnabled = sharedPreferences.getBoolean("light_incoming_call_enable", false)
+             if (callEnabled) {
+                 Log.d(TAG, "updateLedState: Incoming call priority")
+-                stopAllEffects()
+-                applyEffectColor("light_incoming_call_color", "ff0000") { color ->
+-                    LedManager.setBlink(color, 1000, 1000, 1000, 1000, true)
+-                }
++                stopVisualizer()
++                val color = sharedPreferences.getString("light_incoming_call_color", "ff0000") ?: "ff0000"
++                LedManager.setEffect("call", effectFor("light_incoming_call"), color)
+                 return
+             }
+         }
+@@ -1347,22 +1405,36 @@ class LightService : Service() {
+             startPulseWindow()
+         }
+         if (isNotificationPulsing) {
++            val preview = previewPrefix
++            if (preview != null) {
++                stopVisualizer()
++                val color =
++                    if (preview == "light_charging") chargingColor()
++                    else sharedPreferences.getString("${preview}_color", "ff0000") ?: "ff0000"
++                LedManager.setEffect(OWNER_PULSE, effectFor(preview), color)
++                return
++            }
+             if (isDynamicNotification) {
+                 val dynEnabled = sharedPreferences.getBoolean("light_dynamic_notifications_enable", false)
+                 if (dynEnabled) {
+                     Log.d(TAG, "updateLedState: Dynamic notification pulse priority")
+-                    stopAllEffects()
+-                    LedManager.setDynamicBlink(1000, 1000, 1000, 1000, true)
++                    stopVisualizer()
++                    val (top, bottom) = dynamicColors
++                    LedManager.setEffect(
++                        OWNER_PULSE,
++                        effectFor("light_dynamic_notifications", LedEffect.WAVE),
++                        top,
++                        bottom,
++                    )
+                     return
+                 }
+             } else {
+                 val notifEnabled = sharedPreferences.getBoolean("light_notifications_enable", false)
+                 if (notifEnabled) {
+                     Log.d(TAG, "updateLedState: Notification pulse priority")
+-                    stopAllEffects()
+-                    applyEffectColor("light_notifications_color", "ff0000") { color ->
+-                        LedManager.setBlink(color, 1000, 1000, 1000, 1000, true)
+-                    }
++                    stopVisualizer()
++                    val color = sharedPreferences.getString("light_notifications_color", "ff0000") ?: "ff0000"
++                    LedManager.setEffect(OWNER_PULSE, effectFor("light_notifications"), color)
+                     return
+                 }
+             }
+@@ -1373,22 +1445,13 @@ class LightService : Service() {
+             val chargingEnabled = sharedPreferences.getBoolean("light_charging_enable", false)
+             if (chargingEnabled) {
+                 Log.d(TAG, "updateLedState: Charging priority")
+-                stopAllEffects()
+-                val mode = sharedPreferences.getString("light_charging_mode", "level") ?: "level"
+-                val color = if (mode == "custom") {
+-                    sharedPreferences.getString("light_charging_color", "00ff00") ?: "00ff00"
+-                } else {
+-                    // Battery bands: 1-25 red, 26-50 orange, 51-75 yellow, 76-100 green.
+-                    when {
+-                        batteryPct < 0 -> "00ff00"
+-                        batteryPct <= 25 -> "ff0000"
+-                        batteryPct <= 50 -> "ff7f00"
+-                        batteryPct <= 75 -> "ffff00"
+-                        else -> "00ff00"
+-                    }
+-                }
+-                if (color == "gradient") LedManager.setGradientSweep(true)
+-                else LedManager.setBlink(color, 2000, 1000, 2000, 1000, true)
++                stopVisualizer()
++                LedManager.setEffect(
++                    "charging",
++                    effectFor("light_charging"),
++                    chargingColor(),
++                    tickMs = CHARGING_TICK_MS,
++                )
+                 return
+             }
+         }
+diff --git a/parts/src/com/xiaomi/settings/light/LightSettingsFragment.kt b/parts/src/com/xiaomi/settings/light/LightSettingsFragment.kt
+index a7e5d38..6c9844a 100644
+--- a/parts/src/com/xiaomi/settings/light/LightSettingsFragment.kt
++++ b/parts/src/com/xiaomi/settings/light/LightSettingsFragment.kt
+@@ -18,6 +18,15 @@ import com.xiaomi.settings.widget.TickSeekBarPreference
+ 
+ class LightSettingsFragment : SettingsBasePreferenceFragment(), Preference.OnPreferenceChangeListener {
+ 
++    private companion object {
++        val PREVIEW_SECTIONS = listOf(
++            "light_charging",
++            "light_incoming_call",
++            "light_notifications",
++            "light_dynamic_notifications",
++        )
++    }
++
+     private var enablePref: MainSwitchPreference? = null
+     private var standaloneEnablePref: SwitchPreferenceCompat? = null
+     private var notificationsAppsPref: Preference? = null
+@@ -49,6 +58,10 @@ class LightSettingsFragment : SettingsBasePreferenceFragment(), Preference.OnPre
+             "light_game_mode_color",
+             "light_brightness",
+             "light_gradient_speed",
++            "light_charging_effect",
++            "light_incoming_call_effect",
++            "light_notifications_effect",
++            "light_dynamic_notifications_effect",
+         ).forEach { key ->
+             findPreference<Preference>(key)?.onPreferenceChangeListener = this
+         }
+@@ -62,6 +75,13 @@ class LightSettingsFragment : SettingsBasePreferenceFragment(), Preference.OnPre
+             true
+         }
+ 
++        PREVIEW_SECTIONS.forEach { prefix ->
++            findPreference<Preference>("${prefix}_preview")?.setOnPreferenceClickListener {
++                previewEffect(prefix)
++                true
++            }
++        }
++
+         notifAccessPref = findPreference("light_notif_access")
+         notifAccessPref?.setOnPreferenceClickListener {
+             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+@@ -102,6 +122,15 @@ class LightSettingsFragment : SettingsBasePreferenceFragment(), Preference.OnPre
+         return true
+     }
+ 
++    private fun previewEffect(prefix: String) {
++        val ctx = context ?: return
++        if (enablePref?.isChecked != true) return
++        val intent = Intent(ctx, LightService::class.java).setAction(LightService.ACTION_PULSE)
++        if (prefix == "light_dynamic_notifications") intent.putExtra("dynamic", true)
++        else intent.putExtra(LightService.EXTRA_PREVIEW, prefix)
++        ctx.startService(intent)
++    }
++
+     private fun updateNotifAccessSummary() {
+         val ctx = context ?: return
+         val component = ComponentName(ctx, LightNotificationService::class.java)
+@@ -127,10 +156,16 @@ class LightSettingsFragment : SettingsBasePreferenceFragment(), Preference.OnPre
+                     LedManager.turnOff()
+                 }
+             }
++            // Show the picked effect or color right away. The service handles
++            // the intent after this returns, so it reads the new value.
++            "light_charging_effect", "light_incoming_call_effect",
++            "light_notifications_effect", "light_dynamic_notifications_effect" ->
++                previewEffect(preference.key.removeSuffix("_effect"))
++            "light_charging_color", "light_incoming_call_color", "light_notifications_color" ->
++                previewEffect(preference.key.removeSuffix("_color"))
+             "light_standalone_enable", "light_standalone_color",
+             "light_brightness", "light_gradient_speed", "light_camera_enable", "light_camera_color",
+-            "light_charging_color", "light_charging_mode", "light_music_color", "light_game_mode_color",
+-            "light_incoming_call_color", "light_notifications_color" -> {
++            "light_charging_mode", "light_music_color", "light_game_mode_color" -> {
+                 // Restart service to apply the state change
+                 val enabled = enablePref?.isChecked == true
+                 if (enabled) {
