@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: alesx2io <96351978+alesx2io@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:36:53 +0100
+Subject: [PATCH] dash: overlay: dim by a smaller minimum amount
+
+The framework dims the screen to min(current - 0.04, dim level) before
+the timeout. On this panel the brightness float is close to linear in
+nits (600 nits at 0.5), so 0.04 is about 48 nits and any brightness
+below ~50 nits dimmed to the 2 nit panel minimum, which looks like the
+screen turning off (seen in MIUI Camera). Use 0.01, about 12 nits.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ overlay/DashFrameworksOverlay/res/values/config.xml | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/overlay/DashFrameworksOverlay/res/values/config.xml b/overlay/DashFrameworksOverlay/res/values/config.xml
+index 34ee438..a6c0508 100644
+--- a/overlay/DashFrameworksOverlay/res/values/config.xml
++++ b/overlay/DashFrameworksOverlay/res/values/config.xml
+@@ -72,6 +72,12 @@
+          that can be set by the user. -->
+     <item name="config_screenBrightnessDimFloat" format="float" type="dimen">0.05511811</item>
+ 
++    <!-- Minimum amount the screen is dimmed by before the timeout. The framework default
++         of 0.04 is about 48 nits on this panel (the brightness float is close to linear in
++         nits, 600 nits at 0.5), so anything below ~50 nits dimmed to the 2 nit panel minimum
++         and looked off, for example in MIUI Camera. 0.01 is about 12 nits. -->
++    <item name="config_screenBrightnessMinimumDimAmountFloat" format="float" type="dimen">0.01</item>
++
+     <!-- Array of light sensor lux values to define our levels for auto backlight brightness support.
+          The N entries of this array define N + 1 control points as follows:
+          (1-based arrays)

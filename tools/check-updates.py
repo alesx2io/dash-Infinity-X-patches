@@ -182,8 +182,12 @@ def check_project(src, path, do_fetch):
 
     # Upstream commits our fix branches do not contain yet (compared by patch content, so
     # upstream commits that only re-apply our own changes are not counted).
+    # Every local fix branch counts here, also the ones built by cherry-picking (not based on
+    # the upstream ref): skipping them hid upstream commits we never merged.
     missing = {}
-    for b in res["local"]:
+    existing = [b for b in branches
+                if git(full, "rev-parse", "--verify", "-q", f"refs/heads/{b}").returncode == 0]
+    for b in existing:
         excluded = INTENDED_MISSING.get((path, b), ())
         lines = out(full, "cherry", b, new).splitlines()
         subj = [out(full, "log", "-1", "--format=%h %s", l.split()[1]) for l in lines if l.startswith("+ ")]
@@ -193,7 +197,8 @@ def check_project(src, path, do_fetch):
     res["missing"] = missing
 
     if old == new:
-        res["status"] = "REVIEW" if missing else "UP-TO-DATE"
+        unknown = any("local commits unknown" in n for n in res["notes"])
+        res["status"] = "REVIEW" if missing or unknown else "UP-TO-DATE"
         for b, subj in missing.items():
             res["notes"].append(f"our branch `{b}` lacks {len(subj)} upstream commit(s): "
                                 + "; ".join(subj[:5]))

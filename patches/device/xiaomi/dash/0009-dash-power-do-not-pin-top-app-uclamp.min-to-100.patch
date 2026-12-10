@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: alesx2io <96351978+alesx2io@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:41:14 +0100
+Subject: [PATCH] dash: power: do not pin top-app uclamp.min to 100%
+
+cpu.uclamp.min is a percentage: a default of 100 asks for the full CPU
+capacity whenever any foreground task runs, so the CPUs sit at their top
+frequencies, the phone heats up and the battery drains. Go back to 0,
+the AOSP default; boosts still come from the LAUNCH and INTERACTION
+hints. top-app latency_sensitive stays 1, as it was before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ configs/power/powerhint.json | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/configs/power/powerhint.json b/configs/power/powerhint.json
+index d751c2c..34265ad 100644
+--- a/configs/power/powerhint.json
++++ b/configs/power/powerhint.json
+@@ -470,7 +470,7 @@
+         "80",
+         "100"
+       ],
+-      "DefaultIndex": 3,
++      "DefaultIndex": 0,
+       "ResetOnInit": true
+     },
+     {

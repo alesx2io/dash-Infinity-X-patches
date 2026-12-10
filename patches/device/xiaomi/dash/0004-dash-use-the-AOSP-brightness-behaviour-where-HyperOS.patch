@@ -28,7 +28,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 5 insertions(+), 78 deletions(-)
 
 diff --git a/overlay/DashFrameworksOverlay/res/values/config.xml b/overlay/DashFrameworksOverlay/res/values/config.xml
-index c57e89d..ee4c84e 100644
+index 5d74cbb..34ee438 100644
 --- a/overlay/DashFrameworksOverlay/res/values/config.xml
 +++ b/overlay/DashFrameworksOverlay/res/values/config.xml
 @@ -66,9 +66,6 @@
@@ -41,7 +41,7 @@ index c57e89d..ee4c84e 100644
  
      <!-- Screen brightness used to dim the screen when the user activity
           timeout expires.  May be less than the minimum allowed brightness setting
-@@ -507,80 +504,15 @@
+@@ -246,80 +243,15 @@
          <item>3500.0</item>
      </array>
  

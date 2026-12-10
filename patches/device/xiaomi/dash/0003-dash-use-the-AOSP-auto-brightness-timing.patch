@@ -19,10 +19,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 8 insertions(+), 7 deletions(-)
 
 diff --git a/extract-files.py b/extract-files.py
-index ce3e4f8..eaf7d0d 100755
+index 385a9e1..43598a4 100755
 --- a/extract-files.py
 +++ b/extract-files.py
-@@ -141,6 +141,11 @@ def blob_fixup_displayconfig(
+@@ -153,6 +153,11 @@ def blob_fixup_displayconfig(
          data = data.replace(ramp_anchor, ramps + ramp_anchor, 1)
      if threshold_anchor in data and 'ambientBrightnessChangeThresholds' not in data:
          data = data.replace(threshold_anchor, threshold_anchor + thresholds, 1)
@@ -35,7 +35,7 @@ index ce3e4f8..eaf7d0d 100755
      with open(file_path, 'w') as f:
          f.write(data)
 diff --git a/overlay/DashFrameworksOverlay/res/values/config.xml b/overlay/DashFrameworksOverlay/res/values/config.xml
-index 542b4f7..c57e89d 100644
+index 734b4a9..5d74cbb 100644
 --- a/overlay/DashFrameworksOverlay/res/values/config.xml
 +++ b/overlay/DashFrameworksOverlay/res/values/config.xml
 @@ -62,13 +62,9 @@

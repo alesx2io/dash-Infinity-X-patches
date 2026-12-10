@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: alesx2io <96351978+alesx2io@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:50 +0100
+Subject: [PATCH] dash: power: start the Xiaomi thermal scenario at NORMAL
+
+The power HAL resets thermal_message/sconfig at init to its default
+index, which was 6, the NOLIMITS scenario, and nothing ever sets another
+one. mi_thermald then runs without limits for the whole uptime: the SoC
+was seen at 94 C while Android reported no thermal status, and the
+phone stays hot until a reboot. Stock HyperOS starts at NORMAL (0) and
+only switches scenario for specific use cases.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ configs/power/powerhint.json | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/configs/power/powerhint.json b/configs/power/powerhint.json
+index 0ecd381..d751c2c 100644
+--- a/configs/power/powerhint.json
++++ b/configs/power/powerhint.json
+@@ -181,7 +181,7 @@
+         "702"
+       ],
+       "ResetOnInit": true,
+-      "DefaultIndex": 6,
++      "DefaultIndex": 0,
+       "Comments": [
+         "NORMAL",
+         "HUANJI",

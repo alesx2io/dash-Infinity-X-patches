@@ -1,6 +1,6 @@
 # Infinity-X fixes for POCO X8 Pro Max (dash)
 
-Source patches used for the unofficial **Project Infinity-X 4.2 (Android 17)** builds for the
+Source patches used for the unofficial **Project Infinity-X 4.3 (Android 17)** builds for the
 POCO X8 Pro Max / Redmi Turbo 5 Max (`dash`, MediaTek `mt6991`).
 
 Each fix is a plain `git format-patch` file, grouped by the AOSP/Infinity project it applies to.
@@ -14,6 +14,17 @@ and several of them are generic enough for other devices.
 - Device tree, kernel and hardware: [oss-dash](https://github.com/oss-dash) ([local manifests](https://github.com/oss-dash/android_local_manifests))
 - ROM: [ProjectInfinity-X](https://github.com/ProjectInfinity-X)
 
+## Release files
+
+| File | Use |
+|---|---|
+| `Project_Infinity-X-*.zip` | The ROM, for sideload in recovery |
+| `boot.img`, `init_boot.img`, `vendor_boot.img` | The images contained in that ROM zip. `vendor_boot` has the recovery, `init_boot` is the one to patch for root |
+| `preloader_dash.bin` | Optional, the engineering preloader from oss-dash, meant to avoid bricks, mainly on the Chinese version. The ROM zip already installs it in the slot it is flashed to |
+
+> **Warning:** flash `preloader_dash.bin` only on `dash` and only if you know why you need it. A
+> wrong or interrupted preloader flash can brick the phone.
+
 ## Fixes
 
 Status: **Fixed** = verified on the device. **Should be fixed** = the cause is fixed, but the
@@ -22,12 +33,16 @@ it not showing up anymore.
 
 | Area | Project | Problem | Fix | Status |
 |---|---|---|---|---|
-| Accidental touches | `device/xiaomi/dash` (Parts, sepolicy) | Random taps, for example MIUI Camera switching to Portrait or opening the beauty menu on its own. Palm and edge rejection runs in the Xiaomi touch host processing service (`vendor.xiaomi.hw.touchfeature`), and its edge filter (mode 7) stayed off: on HyperOS a mode reset leaves it at the panel default and the framework sends the display rotation (mode 8). Nothing did either here, so fingers resting on the edges registered as taps. | Parts sets the edge filter to the panel default at boot and keeps the panel orientation in sync with the display rotation, as HyperOS does, again if the service restarts. | Should be fixed |
+| Overheating | `device/xiaomi/dash` | The phone could get hot and stay hot until a reboot. The power HAL set the Xiaomi thermal scenario (`thermal_message/sconfig`) to 6, NOLIMITS, at every boot and nothing changed it afterwards, so `mi_thermald` ran without limits: the SoC was seen at 94 °C while Android reported no thermal throttling. | The scenario starts at 0, NORMAL, as on HyperOS. | Should be fixed |
+| Foreground CPU clamp | `device/xiaomi/dash` | oss-dash set `cpu.uclamp.min` of the foreground apps to 100% (2026-12-09), so any foreground task asks for the full CPU capacity, with more heat and battery drain. Never part of the builds released here. | Kept at 0, the AOSP default. Boosts still come from the launch and interaction hints. | Fixed |
+| Screen dim at low brightness | `device/xiaomi/dash` | Below about 50 nits the dim before the screen timeout still dropped to the panel minimum (2 nits), as if the screen turned off, for example in MIUI Camera: the framework dims by at least 0.04, about 48 nits on this panel. | `config_screenBrightnessMinimumDimAmountFloat` is 0.01, about 12 nits. | Should be fixed |
+| Light sensor | `device/xiaomi/dash` | oss-dash switched auto brightness to the raw ambient light sensor. It is under the display and its raw values include the light of the screen itself, so bright content could raise the brightness further. Never part of the builds released here. | Kept the calibrated sensor, which HyperOS uses too. | Fixed |
+| Accidental touches | `device/xiaomi/dash` (Parts) | Random taps, for example in MIUI Camera. The touch edge filter and orientation controller added in the 22.11 build (now in oss-dash) did not stop them. | Removed: the touch service runs with its own defaults, and the taps no longer show up. | Should be fixed |
 | Screen dim | `device/xiaomi/dash` (merged in oss-dash) | Before the screen timeout the screen dimmed to the panel minimum (2 nits), so it looked off while the brightness slider still showed the user value. Easy to hit with MIUI Camera, which releases `FLAG_KEEP_SCREEN_ON` after some idle time and leaves the screen dimmed until the timeout. | `config_screenBrightnessDimFloat` uses the HyperOS dim level (`config_screenBrightnessDim_hyper` = 15/255, about 65 nits). | Should be fixed |
 | Display engine | `frameworks/base` | The *Reality display engine* modes X-Reality, Triluminous, Natural and Cinema turned the whole screen white, while Vivid and Reading worked. Those four are the modes with a contrast other than 1.0: the contrast pivot adds a translation term to the color matrix, and the MediaTek hardware composer does not handle offsets in the color transform. | Contrast is applied as a scale only. For the preset values the dropped offset is below one 8-bit step. | Fixed |
 | Auto brightness swings | `device/xiaomi/dash`, `vendor/xiaomi/dash` | Auto brightness kept moving, for example while mirroring the screen or with short shadows on the under-display light sensor. The device used the HyperOS timings (1 s debounce both ways, 1.5 s / 1 s ambient light horizons), tuned for the HyperOS brightness algorithm, so the AOSP controller followed every short change. | AOSP debounce and ambient light horizons (10 s / 2 s), in the overlay, the display config and its `extract-files.py` fixup. | Fixed |
 | AOSP brightness behaviour | `device/xiaomi/dash` | Other HyperOS tuning in the overlays and props: custom ambient and screen brightness thresholds, auto brightness adjustment gamma, gamma conversion of the brightness slider turned off, lock screen limited to 60 Hz. | Removed, so the AOSP defaults apply. | Fixed |
-| Memory (lmkd) | `device/xiaomi/dash` | The HyperOS lmkd properties (`ro.lmk.filecache_min_kb`, `kill_timeout_ms`, `stall_limit_critical`) are tuned for the HyperOS memory management, not for AOSP. | Removed: lmkd uses the AOSP defaults. | Fixed |
+| Memory (lmkd) | `device/xiaomi/dash` (merged in oss-dash) | The HyperOS lmkd properties (`ro.lmk.filecache_min_kb`, `kill_timeout_ms`, `stall_limit_critical`) are tuned for the HyperOS memory management, not for AOSP. | Removed: lmkd uses the AOSP defaults. | Fixed |
 | Charging time | `frameworks/base`, `hardware/mediatek` (merged in oss-dash) | Lock screen showed "Full in 45 days". The Xiaomi battery driver fills `time_to_full_now` with a capacity-derived number (missing levels × 75200 or 150400), not seconds. | The MediaTek health HAL reports the value as unknown, and `BatteryStatsImpl` ignores anything above 24 h, so the framework uses its own charge-step estimate. | Fixed |
 | Charging stats | `frameworks/base` | The lock screen "Charging stats" toggle looked ignored: the stats line is appended as a third line and the indication text allowed only two. | Keyguard indication text allows three lines. | Fixed |
 | Auto brightness | `vendor/xiaomi/dash` (merged in oss-dash) | In dim light the under-display sensor (`tsl2525_als`) reports integer lux toggling 0 ↔ 1, and the brightening threshold at 0 lux is 0, so the screen jumped between 3.5 and 6.4 nits every few seconds. | Display config requires more than 1 lux of change before brightening. | Fixed |
@@ -136,13 +151,13 @@ python3 tools/check-updates.py --src /path/to/infinity
 
 ## Compatibility
 
-- Generated against Infinity-X 4.2 (`17` branch, `BUILD_ID=CP2A.260605.016`) and the oss-dash
-  `lineage-24.0` trees as of 2026-11-16.
-- Device tree patches are based on the oss-dash device tree of 2026-11-22 without the Kleaf and
+- Generated against Infinity-X 4.3 (`17` branch) and the oss-dash `lineage-24.0` trees as of
+  2026-12-09.
+- Device tree patches are based on the oss-dash device tree of 2026-12-09 without the Kleaf and
   DSAC commits (`prebuilt` variant); they apply to the `infinity-kleaf` branch as well.
-  `patches/vendor/xiaomi/dash` is based on the oss-dash blobs of 2026-11-22.
+  `patches/vendor/xiaomi/dash` is based on the oss-dash blobs of 2026-12-09.
 - The auto brightness threshold and brightness ramp fixes, the call volume, charging time,
-  media volume steps and screen dim fixes, first made here, are now part of oss-dash, so they
+  media volume steps, screen dim level and lmkd fixes, first made here, are now part of oss-dash, so they
   are no longer shipped as patches. oss-dash also fixed the minimum refresh rate reset after
   boot in the same way.
 - `0001-dash-add-Infinity-X-product.patch` contains the maintainer name and product
@@ -152,8 +167,7 @@ python3 tools/check-updates.py --src /path/to/infinity
 
 | Issue | Cause | Workaround |
 |---|---|---|
-| Blurred rectangle on the lock screen right after closing the shade | Lock screen "translucent notifications" (Infinity setting): the blur region of the notification background stays on screen for ~300 ms after the row is tucked away. | Turn off *Notifications → Translucent notifications on lock screen*. |
-| Compact lock screen notifications have broken animations: black frame when closing the shade, notifications appearing late when opening the shade by tapping the icon pill | Animation bug of the compact lock screen notifications (icon pill) with a secure lock screen. Not fixed. | Use the full list of notifications on the lock screen (*Notifications on lock screen → show all*) instead of the compact pill. |
+| With auto brightness on, the screen can occasionally jump close to the maximum while the slider stays low | Not known yet, under investigation. | Turn auto brightness off. |
 | Settings search finds almost nothing after a dirty flash | Settings Services marks its index as up to date for the new build even when indexing ran before unlock and stored nothing. | *Settings → Apps → Settings Services → Storage → Clear data*, then open the search again: it re-indexes everything. |
 | Ringtone, message and alarm sounds cannot be selected | Not the ROM: the *Hide vendor sepolicy* option of the susfs4ksu root module breaks `vold_prepare_subdirs`, so user storage is never marked as ready. | Turn off *Hide vendor sepolicy* in the susfs4ksu WebUI and reboot. |
 
